@@ -86,9 +86,13 @@ When you run the script it first asks what to do:
 |-------------|------------|-----------|
 | Kindle Basic (older) | Mass Storage | Yes |
 | Kindle Paperwhite (up to 11th gen) | Mass Storage | Yes |
-| Kindle Paperwhite 12th gen | MTP | Yes (Linux/Windows) |
-| Kindle Basic 2024 | MTP | Yes (Linux/Windows) |
-| Kindle Scribe | MTP | Yes (Linux/Windows) |
+| Kindle Paperwhite 12th gen | MTP | Yes (Linux/Windows/macOS*) |
+| Kindle Basic 2024 | MTP | Yes (Linux/Windows/macOS*) |
+| Kindle Scribe | MTP | Yes (Linux/Windows/macOS*) |
+| Kindle Colorsoft | MTP | Yes (macOS*, tested); Linux/Windows untested |
+
+\* macOS MTP support uses a small libmtp helper; see [MTP Support (macOS)](#mtp-support-macos).
+Tested on a Kindle Colorsoft Signature Edition (fill, partial free, remove).
 
 ## How It Works
 
@@ -119,7 +123,7 @@ known names and fall back to the first available folder.
 | OS | Mass Storage Detection | MTP Detection |
 |----|----------------------|---------------|
 | Linux | `findmnt` by volume label "Kindle" | `gio mount -l` (requires `gvfs`) |
-| macOS | `/Volumes/Kindle` | Not supported (macOS lacks MTP) |
+| macOS | `/Volumes/Kindle` | libmtp helper (`Scripts/kindle_mtp_fill.c`, needs `brew install libmtp`) |
 | Windows | Drive with volume name "Kindle" | `Shell.Application` COM (portable devices) |
 
 ## MTP Support (Linux)
@@ -136,6 +140,31 @@ sudo dnf install gvfs gvfs-mtp
 # Arch Linux
 sudo pacman -S gvfs gvfs-mtp
 ```
+
+## MTP Support (macOS)
+
+macOS has no built-in MTP support, and GUI apps like OpenMTP don't expose a
+path a script can write to. On a Mac with no Kindle volume in `/Volumes`,
+`Filler.sh` compiles and runs a small libmtp helper (`Scripts/kindle_mtp_fill.c`)
+that fills or empties `fill_disk/` directly over MTP. You need:
+
+```bash
+brew install libmtp      # MTP library
+xcode-select --install   # C compiler, if not already installed
+```
+
+Notes:
+- Quit OpenMTP, Calibre and Android File Transfer first (and turn off OpenMTP's
+  auto-connect). Only one program can use an MTP device at a time.
+- Stock libmtp tools (`mtp-detect`, `mtp-sendfile`, …) USB-reset these Kindles
+  on exit, which can make the Kindle vanish until it is replugged. The helper
+  avoids this. If you used those tools or OpenMTP, replug the Kindle first.
+- If every write fails with `PTP General Error` while the Kindle is still
+  detected, restart the Kindle (hold power ~40 s) and try again.
+- The helper also works on its own (build command in the top of the file):
+  `kindle_mtp_fill info`, `fill <min_free_mb>`, `remove`, and
+  `free <count>` to delete just `<count>` filler files (~100 MB each) when you
+  need room for a book or package while keeping OTA updates blocked.
 
 For the pre-built ZIP fallback (below) you also need `unzip` and `curl` (or
 `wget`), which are present on most systems by default.

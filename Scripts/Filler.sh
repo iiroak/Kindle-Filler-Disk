@@ -8,7 +8,8 @@
 # Supports:
 # - Mass Storage (older Kindles mounted as filesystem)
 # - MTP protocol (modern Kindles via gio/gvfs, Linux only)
-# - macOS (mass storage only, no MTP support)
+# - macOS: mass storage, and MTP via a small libmtp helper
+#   (kindle_mtp_fill.c, compiled on the fly; needs `brew install libmtp`)
 
 set -e
 
@@ -510,6 +511,125 @@ remove_filler() {
     echo "    reconnect the USB cable, and reboot the Kindle."
 }
 
+# --- HOW MUCH FREE SPACE TO LEAVE (sets minFreeMB) ---
+ask_min_free() {
+    echo ""
+    echo "How much free space (in MB) do you want to LEAVE on the device?"
+    echo "  Leaving very little space blocks OTA updates more reliably, but the"
+    echo "  Kindle may show repeated 'storage almost full' notifications and can"
+    echo "  be uncomfortable for daily reading."
+    echo ""
+    echo "  [1] 20 MB  - aggressive OTA block (may cause notifications) [default]"
+    echo "  [2] 50 MB  - balanced"
+    echo "  [3] 100 MB - daily use (fewer notifications, still blocks most OTA)"
+    echo "  [4] Custom value"
+    echo ""
+    read -p "  Enter your choice (1-4) [1]: " choice
+
+    case "$choice" in
+        2) minFreeMB=50 ;;
+        3) minFreeMB=100 ;;
+        4)
+            read -p "  Enter the minimum free space in MB (e.g., 30): " custom
+            if [[ "$custom" =~ ^[0-9]+$ ]] && [ "$custom" -gt 0 ]; then
+                minFreeMB=$custom
+            else
+                echo "Invalid input. Using default (20 MB)."
+                minFreeMB=20
+            fi
+            ;;
+        *) minFreeMB=20 ;;
+    esac
+}
+
+# --- macOS + MTP KINDLE (via libmtp helper) ---
+# macOS has no MTP support, so modern Kindles never appear in /Volumes and
+# tools like OpenMTP expose no path a script can write to. We compile a small
+# libmtp program (kindle_mtp_fill.c) and let it do the work. See the comments
+# in that file for the libmtp quirks it works around (e.g. the USB reset on
+# close that knocks Kindle Scribe / Colorsoft off the bus until replugged).
+MTP_HELPER_URL="https://github.com/iiroak/Kindle-Filler-Disk/raw/main/Scripts/kindle_mtp_fill.c"
+
+macos_mtp_flow() {
+    echo "[*] No Kindle volume in /Volumes. Newer Kindles use MTP, which macOS"
+    echo "    does not support natively. Switching to the libmtp helper."
+    echo ""
+
+    local prefix=""
+    if command -v brew >/dev/null 2>&1; then
+        prefix=$(brew --prefix libmtp 2>/dev/null || true)
+    fi
+    if [ -z "$prefix" ] || [ ! -f "$prefix/include/libmtp.h" ]; then
+        echo "[!] libmtp is required for MTP Kindles on macOS. Install it with:"
+        echo "      brew install libmtp"
+        echo "    (Homebrew: https://brew.sh) then run this script again."
+        read -p "Press Enter to exit..." _
+        exit 1
+    fi
+    if ! command -v cc >/dev/null 2>&1; then
+        echo "[!] A C compiler is required. Install Apple's command line tools:"
+        echo "      xcode-select --install"
+        read -p "Press Enter to exit..." _
+        exit 1
+    fi
+
+    TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/kindle_filler.XXXXXX")
+    local src="$SCRIPT_DIR/kindle_mtp_fill.c"
+    if [ ! -f "$src" ]; then
+        src="$TEMP_DIR/kindle_mtp_fill.c"
+        echo "[*] Downloading MTP helper source..."
+        if ! curl -fsSL -o "$src" "$MTP_HELPER_URL"; then
+            echo "[!] Could not download $MTP_HELPER_URL"
+            read -p "Press Enter to exit..." _
+            exit 1
+        fi
+    fi
+    local helper="$TEMP_DIR/kindle_mtp_fill"
+    echo "[*] Building MTP helper..."
+    if ! cc -O2 -o "$helper" "$src" -I"$prefix/include" -L"$prefix/lib" -lmtp; then
+        echo "[!] Failed to build the MTP helper."
+        read -p "Press Enter to exit..." _
+        exit 1
+    fi
+    echo "[OK] Helper ready"
+    echo ""
+
+    # Only one program can talk to an MTP device at a time.
+    local busy
+    busy=$(pgrep -lf 'OpenMTP.app/Contents/MacOS/OpenMTP|calibre|Android File Transfer' 2>/dev/null | head -3 || true)
+    if [ -n "$busy" ]; then
+        echo "[!] These apps can grab the Kindle and block this script:"
+        echo "$busy" | sed 's/^/      /'
+        echo "    Quit them (and turn off OpenMTP's auto-connect) before continuing."
+        echo ""
+    fi
+    echo "[i] Before continuing:"
+    echo "    - Make sure the Kindle is plugged in and unlocked."
+    echo "    - If you used OpenMTP or mtp-* tools on it since plugging it in,"
+    echo "      unplug and replug it first (those can leave it disconnected)."
+    echo "    - Keep the screen awake until the script finishes."
+    echo ""
+    read -p "  Press Enter when the Kindle is plugged in and unlocked..." _
+
+    local rc=0
+    if [ "$MODE" = "remove" ]; then
+        "$helper" remove < /dev/tty || rc=$?
+    else
+        ask_min_free
+        echo ""
+        "$helper" fill "$minFreeMB" < /dev/tty || rc=$?
+    fi
+
+    if [ "$rc" -eq 3 ]; then
+        echo ""
+        echo "    The Kindle was not found over MTP. Unplug it, plug it back in,"
+        echo "    unlock it, make sure no other MTP app is running, and retry."
+    fi
+    echo ""
+    read -p "Press Enter to exit..." _
+    exit "$rc"
+}
+
 # --- MODE SELECTION ---
 echo "What do you want to do?"
 echo "  [1] Fill the device (block OTA updates)   [default]"
@@ -518,6 +638,11 @@ echo ""
 read -p "  Choice (1-2) [1]: " modechoice
 case "$modechoice" in 2) MODE="remove" ;; *) MODE="fill" ;; esac
 echo ""
+
+# --- macOS: no Kindle volume means an MTP Kindle -> hand off to libmtp helper ---
+if [ "$(uname)" = "Darwin" ] && ! ls /Volumes/ 2>/dev/null | grep -qi "kindle"; then
+    macos_mtp_flow
+fi
 
 # --- DETECT ---
 if ! detect_kindle; then
@@ -613,33 +738,7 @@ fi
 echo "[OK] Available space: ${initialFreeMB} MB"
 
 # --- USER INPUT ---
-echo ""
-echo "How much free space (in MB) do you want to LEAVE on the device?"
-echo "  Leaving very little space blocks OTA updates more reliably, but the"
-echo "  Kindle may show repeated 'storage almost full' notifications and can"
-echo "  be uncomfortable for daily reading."
-echo ""
-echo "  [1] 20 MB  - aggressive OTA block (may cause notifications) [default]"
-echo "  [2] 50 MB  - balanced"
-echo "  [3] 100 MB - daily use (fewer notifications, still blocks most OTA)"
-echo "  [4] Custom value"
-echo ""
-read -p "  Enter your choice (1-4) [1]: " choice
-
-case "$choice" in
-    2) minFreeMB=50 ;;
-    3) minFreeMB=100 ;;
-    4)
-        read -p "  Enter the minimum free space in MB (e.g., 30): " custom
-        if [[ "$custom" =~ ^[0-9]+$ ]] && [ "$custom" -gt 0 ]; then
-            minFreeMB=$custom
-        else
-            echo "Invalid input. Using default (20 MB)."
-            minFreeMB=20
-        fi
-        ;;
-    *) minFreeMB=20 ;;
-esac
+ask_min_free
 
 targetFillMB=$((initialFreeMB - minFreeMB))
 if [ "$targetFillMB" -le 0 ]; then
