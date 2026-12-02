@@ -266,4 +266,3 @@ copy its contents into `fill_disk/`.
 - [zhangyoufu](https://github.com/zhangyoufu) — mkfile performance issue on macOS ([#19](https://github.com/iiroak/Kindle-Filler-Disk/issues/19))
 - [SkylarPlayz348](https://github.com/SkylarPlayz348) — pre-built MTP filler archives used by the ZIP fallback
 - [jannikac](https://github.com/jannikac) — [`mtp-filler`](https://github.com/jannikac/mtp-filler), the cross-platform GUI/CLI alternative
-- [djstout](https://github.com/djstout) — macOS MTP support (libmtp helper)
