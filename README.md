@@ -22,8 +22,12 @@ two.
 
 **Linux / macOS:**
 ```bash
-curl -fsSL https://github.com/iiroak/Kindle-Filler-Disk/raw/main/Scripts/Filler.sh | bash
+bash <(curl -fsSL https://github.com/iiroak/Kindle-Filler-Disk/raw/main/Scripts/Filler.sh)
 ```
+
+Don't pipe it into bash (`curl ... | bash`): the script is interactive, and with
+a pipe its prompts read the script itself instead of your keyboard, so it skips
+every menu and ends with `Cancelled by user`.
 
 **Windows (PowerShell):**
 ```powershell
